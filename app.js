@@ -114,10 +114,11 @@ document.addEventListener('DOMContentLoaded', () => {
             return;
         }
 
-        const maxSheetSize = Math.max(...sheets.map(s => s.size));
-        const totalSize = sheets.reduce((sum, s) => sum + s.size, 0);
+        const sorted = [...sheets].sort((a, b) => b.size - a.size);
+        const maxSheetSize = sorted[0].size;
+        const totalSize = sorted.reduce((sum, s) => sum + s.size, 0);
 
-        sheets.forEach(sheet => {
+        sorted.forEach(sheet => {
             const card = document.createElement('div');
             card.className = 'sheet-card';
 
