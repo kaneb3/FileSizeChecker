@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Excel File Size Analyzer</title>
+    <link rel="stylesheet" href="style.css">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    <script src="https://cdn.sheetjs.com/xlsx-0.20.0/package/dist/xlsx.full.min.js"></script>
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>Excel File Size Analyzer</h1>
+            <p class="subtitle">Analyze .xlsx, .xlsm, and .xlsb files to find what's making them large</p>
+            <p class="privacy-note">
+                <span class="lock-icon">&#128274;</span>
+                100% client-side &mdash; your files never leave your browser
+            </p>
+        </header>
+
+        <div id="drop-zone" class="drop-zone">
+            <div class="drop-zone-content">
+                <div class="upload-icon">&#128196;</div>
+                <p class="drop-text">Drag & drop your Excel file here</p>
+                <p class="drop-subtext">or click to browse</p>
+                <p class="supported-formats">.xlsx &middot; .xlsm &middot; .xlsb</p>
+            </div>
+            <input type="file" id="file-input" accept=".xlsx,.xlsm,.xlsb" hidden>
+        </div>
+
+        <div id="loading" class="loading hidden">
+            <div class="spinner"></div>
+            <p>Analyzing file...</p>
+        </div>
+
+        <div id="results" class="results hidden">
+            <div class="results-header">
+                <h2 id="file-name"></h2>
+                <div class="file-meta">
+                    <span id="file-size"></span>
+                    <span id="file-type"></span>
+                </div>
+                <button id="reset-btn" class="reset-btn">Analyze Another File</button>
+            </div>
+
+            <section class="section">
+                <h3>File Composition</h3>
+                <p class="section-desc">Breakdown of internal components by size</p>
+                <div id="composition-chart" class="bar-chart"></div>
+            </section>
+
+            <section class="section">
+                <h3>Sheet Breakdown</h3>
+                <p class="section-desc">Size and statistics per worksheet</p>
+                <div id="sheet-breakdown" class="sheet-cards"></div>
+            </section>
+
+            <section class="section">
+                <h3>Issues Detected</h3>
+                <p class="section-desc">Potential causes of file bloat</p>
+                <div id="issues-list" class="issues-list"></div>
+                <div id="no-issues" class="no-issues hidden">
+                    <span class="check-icon">&#10004;</span>
+                    <p>No significant issues detected</p>
+                </div>
+            </section>
+
+            <section class="section">
+                <h3>Recommendations</h3>
+                <div id="recommendations" class="recommendations"></div>
+            </section>
+        </div>
+    </div>
+
+    <footer class="app-footer">
+        <p>Built for GitHub Pages &middot; No server, no uploads, no tracking</p>
+    </footer>
+
+    <script src="analyzer.js"></script>
+    <script src="app.js"></script>
+</body>
+</html>
