@@ -115,48 +115,20 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         const maxSheetSize = Math.max(...sheets.map(s => s.size));
+        const totalSize = sheets.reduce((sum, s) => sum + s.size, 0);
 
         sheets.forEach(sheet => {
             const card = document.createElement('div');
             card.className = 'sheet-card';
 
             const barWidth = maxSheetSize > 0 ? (sheet.size / maxSheetSize) * 100 : 0;
-
-            let statsHtml = `
-                <div class="sheet-stat">Size: <strong>${ExcelAnalyzer.formatBytes(sheet.size)}</strong></div>
-                <div class="sheet-stat">Cells with data: <strong>${sheet.cellCount.toLocaleString()}</strong></div>
-            `;
-
-            if (sheet.dimension) {
-                statsHtml += `<div class="sheet-stat">Range: <strong>${sheet.dimension.rows.toLocaleString()} rows × ${sheet.dimension.cols} cols</strong></div>`;
-            }
-
-            if (sheet.formulaCount > 0) {
-                statsHtml += `<div class="sheet-stat">Formulas: <strong>${sheet.formulaCount.toLocaleString()}</strong></div>`;
-            }
-
-            if (sheet.conditionalFormatRules > 0) {
-                statsHtml += `<div class="sheet-stat">CF Rules: <strong>${sheet.conditionalFormatRules.toLocaleString()}</strong></div>`;
-            }
-
-            if (sheet.mergedCells > 0) {
-                statsHtml += `<div class="sheet-stat">Merged regions: <strong>${sheet.mergedCells.toLocaleString()}</strong></div>`;
-            }
-
-            if (sheet.hiddenRows > 0) {
-                statsHtml += `<div class="sheet-stat">Hidden rows: <strong>${sheet.hiddenRows.toLocaleString()}</strong></div>`;
-            }
-
-            if (sheet.dataValidations > 0) {
-                statsHtml += `<div class="sheet-stat">Validations: <strong>${sheet.dataValidations.toLocaleString()}</strong></div>`;
-            }
+            const pct = ExcelAnalyzer.getPercentage(sheet.size, totalSize);
 
             card.innerHTML = `
                 <div class="sheet-card-header">
                     <h4>${escapeHtml(sheet.name)}</h4>
                     <span class="sheet-size">${ExcelAnalyzer.formatBytes(sheet.size)}</span>
                 </div>
-                <div class="sheet-stats">${statsHtml}</div>
                 <div class="sheet-bar">
                     <div class="sheet-bar-fill" style="width: ${barWidth}%"></div>
                 </div>

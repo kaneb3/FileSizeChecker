@@ -44,8 +44,52 @@ const ExcelAnalyzer = (() => {
         };
     }
 
+    function parseZipDirectory(buffer) {
+        const view = new DataView(buffer);
+        const len = buffer.byteLength;
+
+        let eocdOffset = -1;
+        for (let i = len - 22; i >= Math.max(0, len - 65557); i--) {
+            if (view.getUint32(i, true) === 0x06054b50) {
+                eocdOffset = i;
+                break;
+            }
+        }
+
+        if (eocdOffset === -1) return {};
+
+        const cdOffset = view.getUint32(eocdOffset + 16, true);
+        const cdSize = view.getUint32(eocdOffset + 12, true);
+        const entries = {};
+
+        let pos = cdOffset;
+        const end = cdOffset + cdSize;
+
+        while (pos < end && pos + 46 <= len) {
+            const sig = view.getUint32(pos, true);
+            if (sig !== 0x02014b50) break;
+
+            const compressedSize = view.getUint32(pos + 20, true);
+            const uncompressedSize = view.getUint32(pos + 24, true);
+            const nameLen = view.getUint16(pos + 28, true);
+            const extraLen = view.getUint16(pos + 30, true);
+            const commentLen = view.getUint16(pos + 32, true);
+
+            const nameBytes = new Uint8Array(buffer, pos + 46, nameLen);
+            const fileName = new TextDecoder().decode(nameBytes);
+
+            entries[fileName] = { compressedSize, uncompressedSize };
+
+            pos += 46 + nameLen + extraLen + commentLen;
+        }
+
+        return entries;
+    }
+
     async function analyzeZipBased(file, arrayBuffer) {
         const zip = await JSZip.loadAsync(arrayBuffer);
+        const zipEntries = parseZipDirectory(arrayBuffer);
+
         const result = {
             fileName: file.name,
             fileSize: file.size,
@@ -57,62 +101,51 @@ const ExcelAnalyzer = (() => {
         };
 
         const categories = {
-            'Worksheets': { size: 0, compressed: 0, files: [] },
-            'Shared Strings': { size: 0, compressed: 0, files: [] },
-            'Styles & Themes': { size: 0, compressed: 0, files: [] },
-            'Pivot Tables': { size: 0, compressed: 0, files: [] },
-            'Charts': { size: 0, compressed: 0, files: [] },
-            'Images & Media': { size: 0, compressed: 0, files: [] },
-            'VBA / Macros': { size: 0, compressed: 0, files: [] },
-            'Tables': { size: 0, compressed: 0, files: [] },
-            'External Links': { size: 0, compressed: 0, files: [] },
-            'Other': { size: 0, compressed: 0, files: [] }
+            'Worksheets': { size: 0, files: [] },
+            'Shared Strings': { size: 0, files: [] },
+            'Styles & Themes': { size: 0, files: [] },
+            'Pivot Tables': { size: 0, files: [] },
+            'Charts': { size: 0, files: [] },
+            'Images & Media': { size: 0, files: [] },
+            'VBA / Macros': { size: 0, files: [] },
+            'Tables': { size: 0, files: [] },
+            'External Links': { size: 0, files: [] },
+            'Other': { size: 0, files: [] }
         };
 
-        const fileEntries = [];
-        zip.forEach((path, entry) => {
-            if (!entry.dir) {
-                fileEntries.push({ path, entry });
-            }
-        });
-
-        const fileSizes = {};
-        for (const { path, entry } of fileEntries) {
-            const data = await entry.async('arraybuffer');
-            const uncompressedSize = data.byteLength;
-            fileSizes[path] = uncompressedSize;
-
+        for (const [path, entry] of Object.entries(zipEntries)) {
+            const compSize = entry.compressedSize;
             const lowerPath = path.toLowerCase();
 
             if (lowerPath.match(/xl\/worksheets\//)) {
-                categories['Worksheets'].size += uncompressedSize;
+                categories['Worksheets'].size += compSize;
                 categories['Worksheets'].files.push(path);
             } else if (lowerPath.includes('sharedstrings')) {
-                categories['Shared Strings'].size += uncompressedSize;
+                categories['Shared Strings'].size += compSize;
                 categories['Shared Strings'].files.push(path);
             } else if (lowerPath.includes('styles') || lowerPath.includes('theme')) {
-                categories['Styles & Themes'].size += uncompressedSize;
+                categories['Styles & Themes'].size += compSize;
                 categories['Styles & Themes'].files.push(path);
             } else if (lowerPath.includes('pivotcache') || lowerPath.includes('pivottable')) {
-                categories['Pivot Tables'].size += uncompressedSize;
+                categories['Pivot Tables'].size += compSize;
                 categories['Pivot Tables'].files.push(path);
             } else if (lowerPath.includes('chart')) {
-                categories['Charts'].size += uncompressedSize;
+                categories['Charts'].size += compSize;
                 categories['Charts'].files.push(path);
             } else if (lowerPath.match(/xl\/media\//) || lowerPath.includes('drawings') || lowerPath.includes('image')) {
-                categories['Images & Media'].size += uncompressedSize;
+                categories['Images & Media'].size += compSize;
                 categories['Images & Media'].files.push(path);
             } else if (lowerPath.includes('vbaproject') || lowerPath.includes('vba')) {
-                categories['VBA / Macros'].size += uncompressedSize;
+                categories['VBA / Macros'].size += compSize;
                 categories['VBA / Macros'].files.push(path);
             } else if (lowerPath.match(/xl\/tables\//)) {
-                categories['Tables'].size += uncompressedSize;
+                categories['Tables'].size += compSize;
                 categories['Tables'].files.push(path);
             } else if (lowerPath.includes('externallink')) {
-                categories['External Links'].size += uncompressedSize;
+                categories['External Links'].size += compSize;
                 categories['External Links'].files.push(path);
             } else {
-                categories['Other'].size += uncompressedSize;
+                categories['Other'].size += compSize;
                 categories['Other'].files.push(path);
             }
         }
@@ -120,6 +153,13 @@ const ExcelAnalyzer = (() => {
         result.composition = categories;
 
         const sheetNames = await getSheetNames(zip);
+        const fileEntries = [];
+        zip.forEach((path, entry) => {
+            if (!entry.dir) {
+                fileEntries.push({ path, entry });
+            }
+        });
+
         const sheetFiles = fileEntries
             .filter(f => f.path.toLowerCase().match(/xl\/worksheets\/sheet\d+\.xml/))
             .sort((a, b) => {
@@ -131,13 +171,14 @@ const ExcelAnalyzer = (() => {
         for (let i = 0; i < sheetFiles.length; i++) {
             const { path, entry } = sheetFiles[i];
             const xml = await entry.async('text');
-            const sheetData = analyzeSheetXml(xml, fileSizes[path]);
+            const zipEntry = zipEntries[path];
+            const compressedSize = zipEntry ? zipEntry.compressedSize : 0;
+            const sheetData = analyzeSheetXml(xml, compressedSize);
             sheetData.name = sheetNames[i] || `Sheet${i + 1}`;
-            sheetData.compressedSize = fileSizes[path];
             result.sheets.push(sheetData);
         }
 
-        detectIssues(result, zip, fileSizes);
+        detectIssues(result, zipEntries);
         generateRecommendations(result);
 
         return result;
@@ -157,9 +198,9 @@ const ExcelAnalyzer = (() => {
         return names;
     }
 
-    function analyzeSheetXml(xml, fileSize) {
+    function analyzeSheetXml(xml, compressedSize) {
         const sheet = {
-            size: fileSize,
+            size: compressedSize,
             dimension: null,
             rowCount: 0,
             actualRowsWithData: 0,
@@ -169,8 +210,6 @@ const ExcelAnalyzer = (() => {
             dataValidations: 0,
             mergedCells: 0,
             hyperlinks: 0,
-            comments: 0,
-            hasAutoFilter: false,
             hiddenRows: 0,
             hiddenCols: 0
         };
@@ -195,9 +234,6 @@ const ExcelAnalyzer = (() => {
         const formulaMatches = xml.match(/<f[\s>]/gi);
         sheet.formulaCount = formulaMatches ? formulaMatches.length : 0;
 
-        const cfMatches = xml.match(/<conditionalFormatting[\s>]/gi);
-        sheet.conditionalFormats = cfMatches ? cfMatches.length : 0;
-
         const cfRuleMatches = xml.match(/<cfRule[\s>]/gi);
         sheet.conditionalFormatRules = cfRuleMatches ? cfRuleMatches.length : 0;
 
@@ -210,8 +246,6 @@ const ExcelAnalyzer = (() => {
         const hlMatches = xml.match(/<hyperlink[\s>]/gi);
         sheet.hyperlinks = hlMatches ? hlMatches.length : 0;
 
-        sheet.hasAutoFilter = /<autoFilter/i.test(xml);
-
         const rowsWithValues = xml.match(/<row[^>]*>.*?<c[\s>]/gis);
         sheet.actualRowsWithData = rowsWithValues ? rowsWithValues.length : 0;
         if (sheet.actualRowsWithData === 0 && sheet.cellCount > 0) {
@@ -221,7 +255,7 @@ const ExcelAnalyzer = (() => {
         return sheet;
     }
 
-    function detectIssues(result, zip, fileSizes) {
+    function detectIssues(result, zipEntries) {
         const issues = result.issues;
         const totalSize = result.fileSize;
 
@@ -235,15 +269,15 @@ const ExcelAnalyzer = (() => {
                     issues.push({
                         severity: 'high',
                         title: `Lost End Point: "${sheet.name}"`,
-                        detail: `Declared range spans ${sheet.dimension.rows.toLocaleString()} rows × ${sheet.dimension.cols.toLocaleString()} columns (${declaredCells.toLocaleString()} cells), but only ${actualCells.toLocaleString()} cells contain data. Excel is tracking ${getPercentage(declaredCells - actualCells, declaredCells)}% empty cells.`,
-                        impact: `Sheet XML size: ${formatBytes(sheet.size)}`
+                        detail: `Declared range spans ${sheet.dimension.rows.toLocaleString()} rows \u00d7 ${sheet.dimension.cols.toLocaleString()} columns (${declaredCells.toLocaleString()} cells), but only ${actualCells.toLocaleString()} cells contain data. Excel is tracking ${getPercentage(declaredCells - actualCells, declaredCells)}% empty cells.`,
+                        impact: `Sheet size: ${formatBytes(sheet.size)}`
                     });
                 } else if (sheet.dimension.rows > 10000 && sheet.dimension.cols > 100 && usageRatio < 0.3) {
                     issues.push({
                         severity: 'medium',
                         title: `Possible Wasted Range: "${sheet.name}"`,
                         detail: `Range extends to row ${sheet.dimension.endRow.toLocaleString()}, column ${sheet.dimension.endCol} but only ${getPercentage(actualCells, declaredCells)}% of cells have data.`,
-                        impact: `Sheet XML size: ${formatBytes(sheet.size)}`
+                        impact: `Sheet size: ${formatBytes(sheet.size)}`
                     });
                 }
             }
@@ -296,24 +330,24 @@ const ExcelAnalyzer = (() => {
         }
 
         const sharedStringsSize = result.composition['Shared Strings'].size;
-        if (sharedStringsSize > totalSize * 0.3 && sharedStringsSize > 1024 * 1024) {
+        if (sharedStringsSize > totalSize * 0.3 && sharedStringsSize > 500 * 1024) {
             issues.push({
                 severity: 'high',
                 title: 'Large Shared Strings Table',
-                detail: `The shared strings table is ${formatBytes(sharedStringsSize)} (${getPercentage(sharedStringsSize, totalSize)}% of uncompressed content). This often indicates excessive unique text values or text stored as values rather than using lookup references.`,
+                detail: `The shared strings table is ${formatBytes(sharedStringsSize)} (${getPercentage(sharedStringsSize, totalSize)}% of file). This often indicates excessive unique text values or text stored as values rather than using lookup references.`,
                 impact: `Size: ${formatBytes(sharedStringsSize)}`
             });
         }
 
         const stylesSize = result.composition['Styles & Themes'].size;
-        if (stylesSize > 2 * 1024 * 1024) {
+        if (stylesSize > 1 * 1024 * 1024) {
             issues.push({
                 severity: 'high',
                 title: 'Bloated Styles',
                 detail: `Styles and themes total ${formatBytes(stylesSize)}. This usually means excessive unique cell formats (e.g., pasting from web, unique number formats per cell). Use "Clear Formats" on cells that don't need special formatting.`,
                 impact: `Size: ${formatBytes(stylesSize)}`
             });
-        } else if (stylesSize > 500 * 1024) {
+        } else if (stylesSize > 200 * 1024) {
             issues.push({
                 severity: 'medium',
                 title: 'Large Styles File',
@@ -323,11 +357,11 @@ const ExcelAnalyzer = (() => {
         }
 
         const pivotSize = result.composition['Pivot Tables'].size;
-        if (pivotSize > totalSize * 0.25 && pivotSize > 512 * 1024) {
+        if (pivotSize > totalSize * 0.25 && pivotSize > 256 * 1024) {
             issues.push({
                 severity: 'medium',
                 title: 'Large Pivot Table Cache',
-                detail: `Pivot tables and caches total ${formatBytes(pivotSize)} (${getPercentage(pivotSize, totalSize)}% of uncompressed content). Consider refreshing pivots and ensuring "Save source data with file" is unchecked if the source is accessible.`,
+                detail: `Pivot tables and caches total ${formatBytes(pivotSize)} (${getPercentage(pivotSize, totalSize)}% of file). Consider refreshing pivots and ensuring "Save source data with file" is unchecked if the source is accessible.`,
                 impact: `Size: ${formatBytes(pivotSize)}`
             });
         }
@@ -350,7 +384,7 @@ const ExcelAnalyzer = (() => {
         }
 
         const vbaSize = result.composition['VBA / Macros'].size;
-        if (vbaSize > 1024 * 1024) {
+        if (vbaSize > 512 * 1024) {
             issues.push({
                 severity: 'medium',
                 title: 'Large VBA Project',
@@ -412,7 +446,7 @@ const ExcelAnalyzer = (() => {
 
         if (recs.length === 0) {
             recs.push('Your file appears well-structured. For further size reduction, try saving as .xlsb (Binary Workbook) which compresses more efficiently.');
-            recs.push('Periodically use "Save As" to create a fresh copy — this removes undo history and orphaned metadata that accumulates over time.');
+            recs.push('Periodically use "Save As" to create a fresh copy \u2014 this removes undo history and orphaned metadata that accumulates over time.');
         }
 
         if (result.fileSize > 10 * 1024 * 1024) {
@@ -457,7 +491,7 @@ const ExcelAnalyzer = (() => {
                 if (ws[key].f) formulaCount++;
             }
 
-            const estimatedSize = cellCount * 50;
+            const estimatedSize = Math.round((cellCount / Math.max(1, totalCellsInWorkbook(workbook))) * file.size) || Math.round(file.size / workbook.SheetNames.length);
             totalEstimatedSize += estimatedSize;
 
             const sheet = {
@@ -465,14 +499,11 @@ const ExcelAnalyzer = (() => {
                 size: estimatedSize,
                 dimension: { rows, cols, startRow: range.s.r + 1, startCol: range.s.c + 1, endRow: range.e.r + 1, endCol: range.e.c + 1 },
                 rowCount: rows,
-                actualRowsWithData: rows,
                 cellCount,
                 formulaCount,
-                conditionalFormats: 0,
                 conditionalFormatRules: 0,
                 dataValidations: 0,
                 mergedCells,
-                hyperlinks: 0,
                 hiddenRows: 0,
                 hiddenCols: 0
             };
@@ -484,7 +515,7 @@ const ExcelAnalyzer = (() => {
                 result.issues.push({
                     severity: 'high',
                     title: `Lost End Point: "${name}"`,
-                    detail: `Range spans ${rows.toLocaleString()} rows × ${cols.toLocaleString()} columns (${declaredCells.toLocaleString()} cells), but only ${cellCount.toLocaleString()} cells contain data (${getPercentage(cellCount, declaredCells)}% utilization).`,
+                    detail: `Range spans ${rows.toLocaleString()} rows \u00d7 ${cols.toLocaleString()} columns (${declaredCells.toLocaleString()} cells), but only ${cellCount.toLocaleString()} cells contain data (${getPercentage(cellCount, declaredCells)}% utilization).`,
                     impact: `Estimated overhead from empty range tracking`
                 });
             }
@@ -515,6 +546,17 @@ const ExcelAnalyzer = (() => {
 
         generateRecommendations(result);
         return result;
+    }
+
+    function totalCellsInWorkbook(workbook) {
+        let total = 0;
+        for (const name of workbook.SheetNames) {
+            const ws = workbook.Sheets[name];
+            for (const key of Object.keys(ws)) {
+                if (key[0] !== '!') total++;
+            }
+        }
+        return total;
     }
 
     async function analyze(file) {
