@@ -44,51 +44,23 @@ const ExcelAnalyzer = (() => {
         };
     }
 
-    function parseZipDirectory(buffer) {
-        const view = new DataView(buffer);
-        const len = buffer.byteLength;
-
-        let eocdOffset = -1;
-        for (let i = len - 22; i >= Math.max(0, len - 65557); i--) {
-            if (view.getUint32(i, true) === 0x06054b50) {
-                eocdOffset = i;
-                break;
+    function getCompressedSizes(zip) {
+        const sizes = {};
+        zip.forEach((path, entry) => {
+            if (entry.dir) return;
+            if (entry._data && typeof entry._data.compressedSize === 'number') {
+                sizes[path] = entry._data.compressedSize;
+            } else if (entry._data && entry._data.compressedContent) {
+                sizes[path] = entry._data.compressedContent.length;
+            } else {
+                sizes[path] = null;
             }
-        }
-
-        if (eocdOffset === -1) return {};
-
-        const cdOffset = view.getUint32(eocdOffset + 16, true);
-        const cdSize = view.getUint32(eocdOffset + 12, true);
-        const entries = {};
-
-        let pos = cdOffset;
-        const end = cdOffset + cdSize;
-
-        while (pos < end && pos + 46 <= len) {
-            const sig = view.getUint32(pos, true);
-            if (sig !== 0x02014b50) break;
-
-            const compressedSize = view.getUint32(pos + 20, true);
-            const uncompressedSize = view.getUint32(pos + 24, true);
-            const nameLen = view.getUint16(pos + 28, true);
-            const extraLen = view.getUint16(pos + 30, true);
-            const commentLen = view.getUint16(pos + 32, true);
-
-            const nameBytes = new Uint8Array(buffer, pos + 46, nameLen);
-            const fileName = new TextDecoder().decode(nameBytes);
-
-            entries[fileName] = { compressedSize, uncompressedSize };
-
-            pos += 46 + nameLen + extraLen + commentLen;
-        }
-
-        return entries;
+        });
+        return sizes;
     }
 
     async function analyzeZipBased(file, arrayBuffer) {
         const zip = await JSZip.loadAsync(arrayBuffer);
-        const zipEntries = parseZipDirectory(arrayBuffer);
 
         const result = {
             fileName: file.name,
@@ -113,46 +85,11 @@ const ExcelAnalyzer = (() => {
             'Other': { size: 0, files: [] }
         };
 
-        for (const [path, entry] of Object.entries(zipEntries)) {
-            const compSize = entry.compressedSize;
-            const lowerPath = path.toLowerCase();
+        const compressedSizes = getCompressedSizes(zip);
+        let totalCompressedKnown = 0;
+        let totalUncompressed = 0;
+        const uncompressedSizes = {};
 
-            if (lowerPath.match(/xl\/worksheets\//)) {
-                categories['Worksheets'].size += compSize;
-                categories['Worksheets'].files.push(path);
-            } else if (lowerPath.includes('sharedstrings')) {
-                categories['Shared Strings'].size += compSize;
-                categories['Shared Strings'].files.push(path);
-            } else if (lowerPath.includes('styles') || lowerPath.includes('theme')) {
-                categories['Styles & Themes'].size += compSize;
-                categories['Styles & Themes'].files.push(path);
-            } else if (lowerPath.includes('pivotcache') || lowerPath.includes('pivottable')) {
-                categories['Pivot Tables'].size += compSize;
-                categories['Pivot Tables'].files.push(path);
-            } else if (lowerPath.includes('chart')) {
-                categories['Charts'].size += compSize;
-                categories['Charts'].files.push(path);
-            } else if (lowerPath.match(/xl\/media\//) || lowerPath.includes('drawings') || lowerPath.includes('image')) {
-                categories['Images & Media'].size += compSize;
-                categories['Images & Media'].files.push(path);
-            } else if (lowerPath.includes('vbaproject') || lowerPath.includes('vba')) {
-                categories['VBA / Macros'].size += compSize;
-                categories['VBA / Macros'].files.push(path);
-            } else if (lowerPath.match(/xl\/tables\//)) {
-                categories['Tables'].size += compSize;
-                categories['Tables'].files.push(path);
-            } else if (lowerPath.includes('externallink')) {
-                categories['External Links'].size += compSize;
-                categories['External Links'].files.push(path);
-            } else {
-                categories['Other'].size += compSize;
-                categories['Other'].files.push(path);
-            }
-        }
-
-        result.composition = categories;
-
-        const sheetNames = await getSheetNames(zip);
         const fileEntries = [];
         zip.forEach((path, entry) => {
             if (!entry.dir) {
@@ -160,6 +97,63 @@ const ExcelAnalyzer = (() => {
             }
         });
 
+        for (const { path, entry } of fileEntries) {
+            const data = await entry.async('arraybuffer');
+            uncompressedSizes[path] = data.byteLength;
+            totalUncompressed += data.byteLength;
+            if (compressedSizes[path] !== null) {
+                totalCompressedKnown += compressedSizes[path];
+            }
+        }
+
+        const useCompressed = totalCompressedKnown > 0 && totalCompressedKnown < totalUncompressed;
+
+        for (const { path } of fileEntries) {
+            let entrySize;
+            if (useCompressed && compressedSizes[path] !== null) {
+                entrySize = compressedSizes[path];
+            } else {
+                entrySize = Math.round((uncompressedSizes[path] / totalUncompressed) * file.size);
+            }
+
+            const lowerPath = path.toLowerCase();
+
+            if (lowerPath.match(/xl\/worksheets\//)) {
+                categories['Worksheets'].size += entrySize;
+                categories['Worksheets'].files.push(path);
+            } else if (lowerPath.includes('sharedstrings')) {
+                categories['Shared Strings'].size += entrySize;
+                categories['Shared Strings'].files.push(path);
+            } else if (lowerPath.includes('styles') || lowerPath.includes('theme')) {
+                categories['Styles & Themes'].size += entrySize;
+                categories['Styles & Themes'].files.push(path);
+            } else if (lowerPath.includes('pivotcache') || lowerPath.includes('pivottable')) {
+                categories['Pivot Tables'].size += entrySize;
+                categories['Pivot Tables'].files.push(path);
+            } else if (lowerPath.includes('chart')) {
+                categories['Charts'].size += entrySize;
+                categories['Charts'].files.push(path);
+            } else if (lowerPath.match(/xl\/media\//) || lowerPath.includes('drawings') || lowerPath.includes('image')) {
+                categories['Images & Media'].size += entrySize;
+                categories['Images & Media'].files.push(path);
+            } else if (lowerPath.includes('vbaproject') || lowerPath.includes('vba')) {
+                categories['VBA / Macros'].size += entrySize;
+                categories['VBA / Macros'].files.push(path);
+            } else if (lowerPath.match(/xl\/tables\//)) {
+                categories['Tables'].size += entrySize;
+                categories['Tables'].files.push(path);
+            } else if (lowerPath.includes('externallink')) {
+                categories['External Links'].size += entrySize;
+                categories['External Links'].files.push(path);
+            } else {
+                categories['Other'].size += entrySize;
+                categories['Other'].files.push(path);
+            }
+        }
+
+        result.composition = categories;
+
+        const sheetNames = await getSheetNames(zip);
         const sheetFiles = fileEntries
             .filter(f => f.path.toLowerCase().match(/xl\/worksheets\/sheet\d+\.xml/))
             .sort((a, b) => {
@@ -171,14 +165,20 @@ const ExcelAnalyzer = (() => {
         for (let i = 0; i < sheetFiles.length; i++) {
             const { path, entry } = sheetFiles[i];
             const xml = await entry.async('text');
-            const zipEntry = zipEntries[path];
-            const compressedSize = zipEntry ? zipEntry.compressedSize : 0;
-            const sheetData = analyzeSheetXml(xml, compressedSize);
+
+            let sheetSize;
+            if (useCompressed && compressedSizes[path] !== null) {
+                sheetSize = compressedSizes[path];
+            } else {
+                sheetSize = Math.round((uncompressedSizes[path] / totalUncompressed) * file.size);
+            }
+
+            const sheetData = analyzeSheetXml(xml, sheetSize);
             sheetData.name = sheetNames[i] || `Sheet${i + 1}`;
             result.sheets.push(sheetData);
         }
 
-        detectIssues(result, zipEntries);
+        detectIssues(result);
         generateRecommendations(result);
 
         return result;
@@ -198,18 +198,15 @@ const ExcelAnalyzer = (() => {
         return names;
     }
 
-    function analyzeSheetXml(xml, compressedSize) {
+    function analyzeSheetXml(xml, size) {
         const sheet = {
-            size: compressedSize,
+            size: size,
             dimension: null,
-            rowCount: 0,
-            actualRowsWithData: 0,
             cellCount: 0,
             formulaCount: 0,
-            conditionalFormats: 0,
+            conditionalFormatRules: 0,
             dataValidations: 0,
             mergedCells: 0,
-            hyperlinks: 0,
             hiddenRows: 0,
             hiddenCols: 0
         };
@@ -218,15 +215,6 @@ const ExcelAnalyzer = (() => {
         if (dimMatch) {
             sheet.dimension = parseDimension(dimMatch[1]);
         }
-
-        const rowMatches = xml.match(/<row[\s>]/gi);
-        sheet.rowCount = rowMatches ? rowMatches.length : 0;
-
-        const hiddenRowMatches = xml.match(/<row[^>]*hidden="1"[^>]*>/gi);
-        sheet.hiddenRows = hiddenRowMatches ? hiddenRowMatches.length : 0;
-
-        const colHiddenMatches = xml.match(/<col[^>]*hidden="1"[^>]*>/gi);
-        sheet.hiddenCols = colHiddenMatches ? colHiddenMatches.length : 0;
 
         const cellMatches = xml.match(/<c[\s>]/gi);
         sheet.cellCount = cellMatches ? cellMatches.length : 0;
@@ -243,19 +231,16 @@ const ExcelAnalyzer = (() => {
         const mergeMatches = xml.match(/<mergeCell[\s>]/gi);
         sheet.mergedCells = mergeMatches ? mergeMatches.length : 0;
 
-        const hlMatches = xml.match(/<hyperlink[\s>]/gi);
-        sheet.hyperlinks = hlMatches ? hlMatches.length : 0;
+        const hiddenRowMatches = xml.match(/<row[^>]*hidden="1"[^>]*>/gi);
+        sheet.hiddenRows = hiddenRowMatches ? hiddenRowMatches.length : 0;
 
-        const rowsWithValues = xml.match(/<row[^>]*>.*?<c[\s>]/gis);
-        sheet.actualRowsWithData = rowsWithValues ? rowsWithValues.length : 0;
-        if (sheet.actualRowsWithData === 0 && sheet.cellCount > 0) {
-            sheet.actualRowsWithData = sheet.rowCount;
-        }
+        const colHiddenMatches = xml.match(/<col[^>]*hidden="1"[^>]*>/gi);
+        sheet.hiddenCols = colHiddenMatches ? colHiddenMatches.length : 0;
 
         return sheet;
     }
 
-    function detectIssues(result, zipEntries) {
+    function detectIssues(result) {
         const issues = result.issues;
         const totalSize = result.fileSize;
 
@@ -474,36 +459,35 @@ const ExcelAnalyzer = (() => {
             'Other': { size: 0, files: [] }
         };
 
-        let totalEstimatedSize = 0;
+        let totalCells = 0;
+        const sheetCells = [];
         for (const name of workbook.SheetNames) {
+            const ws = workbook.Sheets[name];
+            let cellCount = 0;
+            for (const key of Object.keys(ws)) {
+                if (key[0] !== '!') cellCount++;
+            }
+            totalCells += cellCount;
+            sheetCells.push({ name, cellCount });
+        }
+
+        for (const { name, cellCount } of sheetCells) {
             const ws = workbook.Sheets[name];
             const range = XLSX.utils.decode_range(ws['!ref'] || 'A1');
             const rows = range.e.r - range.s.r + 1;
             const cols = range.e.c - range.s.c + 1;
 
-            let cellCount = 0;
-            let formulaCount = 0;
-            let mergedCells = ws['!merges'] ? ws['!merges'].length : 0;
-
-            for (const key of Object.keys(ws)) {
-                if (key[0] === '!') continue;
-                cellCount++;
-                if (ws[key].f) formulaCount++;
-            }
-
-            const estimatedSize = Math.round((cellCount / Math.max(1, totalCellsInWorkbook(workbook))) * file.size) || Math.round(file.size / workbook.SheetNames.length);
-            totalEstimatedSize += estimatedSize;
+            const sheetSize = totalCells > 0
+                ? Math.round((cellCount / totalCells) * file.size)
+                : Math.round(file.size / workbook.SheetNames.length);
 
             const sheet = {
                 name,
-                size: estimatedSize,
+                size: sheetSize,
                 dimension: { rows, cols, startRow: range.s.r + 1, startCol: range.s.c + 1, endRow: range.e.r + 1, endCol: range.e.c + 1 },
-                rowCount: rows,
                 cellCount,
-                formulaCount,
                 conditionalFormatRules: 0,
-                dataValidations: 0,
-                mergedCells,
+                mergedCells: ws['!merges'] ? ws['!merges'].length : 0,
                 hiddenRows: 0,
                 hiddenCols: 0
             };
@@ -523,8 +507,7 @@ const ExcelAnalyzer = (() => {
             result.sheets.push(sheet);
         }
 
-        categories['Worksheets'].size = totalEstimatedSize;
-        categories['Other'].size = Math.max(0, file.size - totalEstimatedSize);
+        categories['Worksheets'].size = file.size;
         result.composition = categories;
 
         if (workbook.Workbook && workbook.Workbook.Sheets) {
@@ -546,17 +529,6 @@ const ExcelAnalyzer = (() => {
 
         generateRecommendations(result);
         return result;
-    }
-
-    function totalCellsInWorkbook(workbook) {
-        let total = 0;
-        for (const name of workbook.SheetNames) {
-            const ws = workbook.Sheets[name];
-            for (const key of Object.keys(ws)) {
-                if (key[0] !== '!') total++;
-            }
-        }
-        return total;
     }
 
     async function analyze(file) {
